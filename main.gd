@@ -7,6 +7,7 @@ const GREEN := Color("#4dbd72")
 
 var camera: Camera3D
 var player: CharacterBody3D
+var japanese_font: Font
 var message: Label
 var prompt: Label
 var objective: Label
@@ -32,6 +33,7 @@ var look_touch_id := -1
 var mobile_controls: Control
 
 func _ready() -> void:
+	japanese_font = load("res://assets/NotoSansCJKjp-Regular.otf") as Font
 	build_world()
 	build_ui()
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
@@ -94,6 +96,7 @@ func label_3d(text_: String, pos: Vector3, color: Color, size := 64, parent: Nod
 	l.text = text_
 	l.position = pos
 	l.font_size = size
+	l.font = japanese_font
 	l.modulate = color
 	l.outline_size = 8
 	l.outline_modulate = Color(0.03, 0.03, 0.04, 0.9)
@@ -189,6 +192,9 @@ func build_ui() -> void:
 	add_child(canvas)
 	var ui := Control.new()
 	ui.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	var japanese_theme := Theme.new()
+	japanese_theme.default_font = japanese_font
+	ui.theme = japanese_theme
 	canvas.add_child(ui)
 	objective = ui_label("目的：4色の数字を集めて脱出する", 20, Color("#f6e9c8"))
 	objective.position = Vector2(24, 20)

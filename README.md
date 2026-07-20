@@ -19,3 +19,7 @@
 ## Web版を書き出す
 
 Godotの「プロジェクト」→「エクスポート」からWebプリセットを追加し、`docs/index.html` として書き出すと、GitHub Pagesで公開できます。
+
+## フォント
+
+日本語表示には Noto Sans CJK JP を使用しています。フォントのライセンスは `assets/OFL.txt` を参照してください。
