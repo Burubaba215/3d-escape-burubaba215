@@ -1,484 +1,556 @@
 extends Node3D
 
-const TARGET_RALLIES := 10
-const NAVY := Color("#111827")
-const CYAN := Color("#22D3EE")
-const PINK := Color("#FB7185")
-const CREAM := Color("#FFF7E8")
+const RED := Color("#e74b4b")
+const BLUE := Color("#4387f4")
+const YELLOW := Color("#f1c84b")
+const GREEN := Color("#4dbd72")
 
-var ball: MeshInstance3D
-var player_paddle: Node3D
-var opponent_paddle: Node3D
-var rally_label: Label
-var instruction_label: Label
-var status_label: Label
-var progress_bar: ProgressBar
-var start_layer: Control
-var result_layer: Control
-var result_title: Label
-var result_body: Label
+var camera: Camera3D
+var player: CharacterBody3D
 var japanese_font: Font
-
-var game_started := false
-var game_finished := false
-var waiting_to_serve := true
-var ball_from_player := true
-var flight := 0.0
-var flight_duration := 0.86
-var rallies := 0
-var can_hit := false
-var paddle_anim := 0.0
-var opponent_anim := 0.0
-var miss_anim := 0.0
-var bounce_announced := false
-
+var message: Label
+var prompt: Label
+var objective: Label
+var inventory: HBoxContainer
+var overlay: Control
+var lock_panel: PanelContainer
+var ending: ColorRect
+var digits := [0, 0, 0, 0]
+var digit_labels: Array[Label] = []
+var red_found := false
+var cup_taken := false
+var blue_found := false
+var cup_placed := false
+var yellow_found := false
+var sheet_taken := false
+var green_found := false
+var lock_open := false
+var message_timer := 0.0
+var head_bob := 0.0
+var touch_directions := {"left": false, "right": false, "up": false, "down": false}
+var touch_look := {"left": false, "right": false, "up": false, "down": false}
+var look_touch_id := -1
+var mobile_controls: Control
 
 func _ready() -> void:
 	japanese_font = load("res://assets/NotoSansCJKjp-Regular.otf") as Font
 	build_world()
 	build_ui()
-	get_viewport().size_changed.connect(update_safe_layout)
-	update_safe_layout()
+	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+	show_message("部屋に閉じ込められた。4色の謎を解いて、扉を開けよう。", 4.5)
 
+func mat(color: Color, roughness := 0.75, emission := Color.BLACK) -> StandardMaterial3D:
+	var m := StandardMaterial3D.new()
+	m.albedo_color = color
+	m.roughness = roughness
+	if emission != Color.BLACK:
+		m.emission_enabled = true
+		m.emission = emission
+		m.emission_energy_multiplier = 1.4
+	return m
 
-func material(color: Color, roughness := 0.7, metallic := 0.0) -> StandardMaterial3D:
-	var mat := StandardMaterial3D.new()
-	mat.albedo_color = color
-	mat.roughness = roughness
-	mat.metallic = metallic
-	return mat
+func box(name_: String, pos: Vector3, size: Vector3, color: Color, parent: Node = self, action := "") -> StaticBody3D:
+	var body := StaticBody3D.new()
+	body.name = name_
+	body.position = pos
+	var mesh := MeshInstance3D.new()
+	var shape_mesh := BoxMesh.new()
+	shape_mesh.size = size
+	mesh.mesh = shape_mesh
+	mesh.material_override = mat(color)
+	body.add_child(mesh)
+	var collision := CollisionShape3D.new()
+	var shape := BoxShape3D.new()
+	shape.size = size
+	collision.shape = shape
+	body.add_child(collision)
+	if action != "": body.set_meta("action", action)
+	parent.add_child(body)
+	return body
 
+func cylinder(name_: String, pos: Vector3, radius: float, height: float, color: Color, action := "", rotation := Vector3.ZERO) -> StaticBody3D:
+	var body := StaticBody3D.new()
+	body.name = name_
+	body.position = pos
+	body.rotation = rotation
+	var mesh := MeshInstance3D.new()
+	var cm := CylinderMesh.new()
+	cm.top_radius = radius
+	cm.bottom_radius = radius
+	cm.height = height
+	mesh.mesh = cm
+	mesh.material_override = mat(color)
+	body.add_child(mesh)
+	var collision := CollisionShape3D.new()
+	var shape := CylinderShape3D.new()
+	shape.radius = radius
+	shape.height = height
+	collision.shape = shape
+	body.add_child(collision)
+	if action != "": body.set_meta("action", action)
+	add_child(body)
+	return body
 
-func add_box(parent: Node, position_: Vector3, size_: Vector3, color: Color) -> MeshInstance3D:
-	var mesh_instance := MeshInstance3D.new()
-	var mesh := BoxMesh.new()
-	mesh.size = size_
-	mesh_instance.mesh = mesh
-	mesh_instance.position = position_
-	mesh_instance.material_override = material(color)
-	parent.add_child(mesh_instance)
-	return mesh_instance
-
-
-func add_cylinder(parent: Node, position_: Vector3, radius: float, height: float, color: Color) -> MeshInstance3D:
-	var mesh_instance := MeshInstance3D.new()
-	var mesh := CylinderMesh.new()
-	mesh.top_radius = radius
-	mesh.bottom_radius = radius
-	mesh.height = height
-	mesh_instance.mesh = mesh
-	mesh_instance.position = position_
-	mesh_instance.material_override = material(color)
-	parent.add_child(mesh_instance)
-	return mesh_instance
-
+func label_3d(text_: String, pos: Vector3, color: Color, size := 64, parent: Node = self) -> Label3D:
+	var l := Label3D.new()
+	l.text = text_
+	l.position = pos
+	l.font_size = size
+	l.font = japanese_font
+	l.modulate = color
+	l.outline_size = 8
+	l.outline_modulate = Color(0.03, 0.03, 0.04, 0.9)
+	l.billboard = BaseMaterial3D.BILLBOARD_DISABLED
+	parent.add_child(l)
+	return l
 
 func build_world() -> void:
-	var environment_node := WorldEnvironment.new()
-	var environment := Environment.new()
-	environment.background_mode = Environment.BG_COLOR
-	environment.background_color = Color("#0B1020")
-	environment.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
-	environment.ambient_light_color = Color("#C7D2FE")
-	environment.ambient_light_energy = 0.55
-	environment.tonemap_mode = Environment.TONE_MAPPER_FILMIC
-	environment.glow_enabled = true
-	environment_node.environment = environment
-	add_child(environment_node)
-
-	var key_light := DirectionalLight3D.new()
-	key_light.rotation_degrees = Vector3(-48, -28, 0)
-	key_light.light_color = Color("#FFF3D6")
-	key_light.light_energy = 1.45
-	key_light.shadow_enabled = true
-	add_child(key_light)
-
-	var rim_light := OmniLight3D.new()
-	rim_light.position = Vector3(0, 4.8, -2.5)
-	rim_light.light_color = CYAN
-	rim_light.light_energy = 7.0
-	rim_light.omni_range = 9.0
-	add_child(rim_light)
-
-	# Stylized late-night sports floor and neon back wall.
-	add_box(self, Vector3(0, -0.12, 0), Vector3(12, 0.24, 15), Color("#171D2E"))
-	add_box(self, Vector3(0, 3.1, -6.4), Vector3(12, 6.2, 0.25), Color("#20263A"))
-	for x in [-4.5, -1.5, 1.5, 4.5]:
-		var strip := add_box(self, Vector3(x, 3.0, -6.22), Vector3(0.07, 4.8, 0.08), CYAN)
-		strip.material_override = material(CYAN, 0.25)
-
-	# Table and markings.
-	add_box(self, Vector3(0, 1.02, -0.45), Vector3(4.3, 0.16, 7.0), Color("#087F8C"))
-	add_box(self, Vector3(0, 1.115, -0.45), Vector3(0.035, 0.02, 6.85), CREAM)
-	for x in [-2.07, 2.07]:
-		add_box(self, Vector3(x, 1.115, -0.45), Vector3(0.035, 0.02, 6.85), CREAM)
-	for z in [-3.82, 2.92]:
-		add_box(self, Vector3(0, 1.115, z), Vector3(4.15, 0.02, 0.035), CREAM)
-	for x in [-1.75, 1.75]:
-		for z in [-2.9, 2.0]:
-			add_box(self, Vector3(x, 0.48, z), Vector3(0.16, 1.0, 0.16), Color("#273043"))
-
-	# Net.
-	add_box(self, Vector3(0, 1.43, -0.45), Vector3(4.65, 0.6, 0.045), Color("#DDE7F2"))
-	for x in [-2.3, 2.3]:
-		add_cylinder(self, Vector3(x, 1.45, -0.45), 0.045, 0.78, Color("#E5E7EB"))
-
-	player_paddle = make_paddle(Vector3(0.9, 1.44, 3.18), PINK, 18.0)
-	opponent_paddle = make_paddle(Vector3(-0.8, 1.6, -4.12), CYAN, -18.0)
-	build_opponent()
-
-	ball = MeshInstance3D.new()
-	var ball_mesh := SphereMesh.new()
-	ball_mesh.radius = 0.105
-	ball_mesh.height = 0.21
-	ball.mesh = ball_mesh
-	ball.material_override = material(Color.WHITE, 0.25)
-	add_child(ball)
-	ball.position = Vector3(0.75, 1.45, 2.72)
-
-	var camera := Camera3D.new()
-	camera.position = Vector3(0, 4.35, 7.8)
-	camera.rotation_degrees = Vector3(-17.5, 0, 0)
-	camera.fov = 50.0
+	var env := WorldEnvironment.new()
+	var e := Environment.new()
+	e.background_mode = Environment.BG_COLOR
+	e.background_color = Color("#171b24")
+	e.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
+	e.ambient_light_color = Color("#b8c7dd")
+	e.ambient_light_energy = 0.55
+	e.tonemap_mode = Environment.TONE_MAPPER_FILMIC
+	env.environment = e
+	add_child(env)
+	var sun := DirectionalLight3D.new()
+	sun.rotation_degrees = Vector3(-55, -30, 0)
+	sun.light_energy = 1.0
+	sun.shadow_enabled = true
+	add_child(sun)
+	# Room: 10 x 8 metres, door on north wall.
+	box("Floor", Vector3(0, -0.15, 0), Vector3(10, 0.3, 8), Color("#6d5d50"))
+	box("Ceiling", Vector3(0, 3.8, 0), Vector3(10, 0.2, 8), Color("#d7d1c3"))
+	box("WestWall", Vector3(-5, 1.85, 0), Vector3(0.2, 4, 8), Color("#b9b09f"))
+	box("EastWall", Vector3(5, 1.85, 0), Vector3(0.2, 4, 8), Color("#b9b09f"))
+	box("SouthWall", Vector3(0, 1.85, 4), Vector3(10, 4, 0.2), Color("#c5bcaa"))
+	box("NorthWall", Vector3(0, 1.85, -4), Vector3(10, 4, 0.2), Color("#c5bcaa"))
+	# Door and lock.
+	box("Door", Vector3(0, 1.5, -3.83), Vector3(2.2, 3, 0.18), Color("#453329"), self, "door")
+	box("Lock", Vector3(0.72, 1.45, -3.66), Vector3(0.34, 0.55, 0.22), Color("#292d34"), self, "lock")
+	for i in 4:
+		box("LockColor%d" % i, Vector3(0.63 + i * 0.06, 1.48, -3.53), Vector3(0.045, 0.28, 0.04), [RED, BLUE, YELLOW, GREEN][i])
+	# Green film peeking under door.
+	box("GreenSheet", Vector3(-0.45, 0.025, -3.55), Vector3(0.72, 0.025, 0.5), Color(0.15, 0.9, 0.35, 0.65), self, "sheet")
+	# Clock on west wall, facing into room.
+	cylinder("Clock", Vector3(-4.82, 2.45, -1.35), 0.58, 0.12, RED, "clock", Vector3(0, 0, PI / 2))
+	var clock_face := label_3d("●\n8:00", Vector3(-4.69, 2.45, -1.35), Color.WHITE, 48)
+	clock_face.rotation_degrees = Vector3(0, 90, 0)
+	# Table and clue objects.
+	box("TableTop", Vector3(2.1, 1.05, 0.45), Vector3(3.2, 0.18, 1.65), Color("#765039"))
+	for x in [0.75, 3.45]:
+		for z in [-0.15, 1.05]: box("TableLeg", Vector3(x, 0.5, z), Vector3(0.16, 1, 0.16), Color("#4e3427"))
+	cylinder("Cup", Vector3(1.25, 1.34, 0.55), 0.18, 0.48, Color("#8ccae0"), "cup")
+	cylinder("YellowMark", Vector3(2.4, 1.16, 0.35), 0.35, 0.025, YELLOW, "yellow_mark")
+	var memo := box("Memo", Vector3(3.2, 1.18, 0.35), Vector3(0.75, 0.025, 0.65), Color("#eee5ce"), self, "memo")
+	memo.rotation.y = -0.1
+	var memo_text := label_3d("7月 ■ 日\n海開きの日", Vector3(3.2, 1.21, 0.35), Color("#263238"), 23)
+	memo_text.rotation_degrees = Vector3(-90, 0, 0)
+	box("LampBase", Vector3(2.35, 1.3, 1.0), Vector3(0.55, 0.1, 0.35), Color("#272a30"))
+	box("LampStem", Vector3(2.35, 1.75, 1.0), Vector3(0.08, 0.9, 0.08), Color("#272a30"))
+	var lamp := OmniLight3D.new()
+	lamp.position = Vector3(2.35, 2.25, 0.75)
+	lamp.light_color = Color("#ffe3a3")
+	lamp.light_energy = 2.8
+	lamp.omni_range = 4.5
+	lamp.shadow_enabled = true
+	add_child(lamp)
+	# Wallpaper patch for pouring water.
+	box("Wallpaper", Vector3(4.83, 1.8, -1.6), Vector3(0.08, 1.45, 1.55), Color("#9eadad"), self, "wallpaper")
+	var water_hint := label_3d("〰", Vector3(4.73, 1.8, -1.6), BLUE, 90)
+	water_hint.rotation_degrees = Vector3(0, -90, 0)
+	# Player.
+	player = CharacterBody3D.new()
+	player.position = Vector3(0, 0.05, 2.1)
+	var player_shape := CollisionShape3D.new()
+	var capsule := CapsuleShape3D.new()
+	capsule.radius = 0.32
+	capsule.height = 1.7
+	player_shape.shape = capsule
+	player_shape.position.y = 0.85
+	player.add_child(player_shape)
+	camera = Camera3D.new()
+	camera.position.y = 1.55
 	camera.current = true
-	add_child(camera)
+	player.add_child(camera)
+	add_child(player)
 
-
-func make_paddle(position_: Vector3, color: Color, yaw: float) -> Node3D:
-	var root := Node3D.new()
-	root.position = position_
-	root.rotation_degrees.y = yaw
-	add_child(root)
-	var face := add_cylinder(root, Vector3(0, 0.18, 0), 0.35, 0.08, color)
-	face.rotation_degrees.x = 90
-	var handle := add_box(root, Vector3(0, -0.28, 0), Vector3(0.16, 0.55, 0.12), Color("#C08457"))
-	handle.rotation_degrees.z = 4
-	return root
-
-
-func build_opponent() -> void:
-	var person := Node3D.new()
-	person.position = Vector3(0, 0, -4.95)
-	add_child(person)
-	add_cylinder(person, Vector3(0, 1.85, 0), 0.42, 1.45, Color("#394867"))
-	var head := MeshInstance3D.new()
-	var sphere := SphereMesh.new()
-	sphere.radius = 0.31
-	sphere.height = 0.62
-	head.mesh = sphere
-	head.position = Vector3(0, 2.85, 0)
-	head.material_override = material(Color("#F2C7A5"))
-	person.add_child(head)
-	add_box(person, Vector3(-0.24, 0.72, 0), Vector3(0.28, 1.25, 0.34), Color("#1F2937"))
-	add_box(person, Vector3(0.24, 0.72, 0), Vector3(0.28, 1.25, 0.34), Color("#1F2937"))
-
-
-func ui_label(text_: String, size_: int, color := Color.WHITE) -> Label:
-	var label := Label.new()
-	label.text = text_
-	label.add_theme_font_override("font", japanese_font)
-	label.add_theme_font_size_override("font_size", size_)
-	label.add_theme_color_override("font_color", color)
-	label.add_theme_color_override("font_shadow_color", Color(0, 0, 0, 0.85))
-	label.add_theme_constant_override("shadow_offset_x", 2)
-	label.add_theme_constant_override("shadow_offset_y", 2)
-	return label
-
-
-func style_button(button: Button) -> void:
-	button.add_theme_font_override("font", japanese_font)
-	button.add_theme_font_size_override("font_size", 24)
-	button.add_theme_color_override("font_color", NAVY)
-	button.add_theme_color_override("font_hover_color", NAVY)
-	button.custom_minimum_size = Vector2(280, 64)
-	button.focus_mode = Control.FOCUS_NONE
-	var normal := StyleBoxFlat.new()
-	normal.bg_color = Color("#FDE68A")
-	normal.set_corner_radius_all(22)
-	normal.content_margin_left = 28
-	normal.content_margin_right = 28
-	button.add_theme_stylebox_override("normal", normal)
-	var pressed := normal.duplicate()
-	pressed.bg_color = Color("#FBBF24")
-	button.add_theme_stylebox_override("pressed", pressed)
-	button.add_theme_stylebox_override("hover", pressed)
-
+func ui_label(text_: String, size: int, color := Color.WHITE) -> Label:
+	var l := Label.new()
+	l.text = text_
+	l.add_theme_font_size_override("font_size", size)
+	l.add_theme_color_override("font_color", color)
+	l.add_theme_color_override("font_shadow_color", Color(0, 0, 0, 0.9))
+	l.add_theme_constant_override("shadow_offset_x", 2)
+	l.add_theme_constant_override("shadow_offset_y", 2)
+	return l
 
 func build_ui() -> void:
 	var canvas := CanvasLayer.new()
 	add_child(canvas)
-	var root := Control.new()
-	root.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	canvas.add_child(root)
+	var ui := Control.new()
+	ui.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	var japanese_theme := Theme.new()
+	japanese_theme.default_font = japanese_font
+	ui.theme = japanese_theme
+	canvas.add_child(ui)
+	objective = ui_label("目的：4色の数字を集めて脱出する", 20, Color("#f6e9c8"))
+	objective.position = Vector2(24, 20)
+	ui.add_child(objective)
+	inventory = HBoxContainer.new()
+	inventory.position = Vector2(24, 55)
+	inventory.add_theme_constant_override("separation", 8)
+	ui.add_child(inventory)
+	refresh_inventory()
+	var cross := ui_label("＋", 25, Color(1, 1, 1, 0.72))
+	cross.set_anchors_preset(Control.PRESET_CENTER)
+	cross.position = Vector2(-11, -16)
+	ui.add_child(cross)
+	prompt = ui_label("", 20, Color("#ffffff"))
+	prompt.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	prompt.set_anchors_preset(Control.PRESET_CENTER_BOTTOM)
+	prompt.position = Vector2(-300, -95)
+	prompt.size = Vector2(600, 40)
+	ui.add_child(prompt)
+	message = ui_label("", 22, Color("#ffe9b5"))
+	message.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	message.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	message.set_anchors_preset(Control.PRESET_CENTER_BOTTOM)
+	message.position = Vector2(-440, -175)
+	message.size = Vector2(880, 65)
+	message.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	ui.add_child(message)
+	overlay = Control.new()
+	overlay.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	overlay.mouse_filter = Control.MOUSE_FILTER_STOP
+	overlay.visible = false
+	ui.add_child(overlay)
+	build_lock_panel()
+	build_ending(ui)
+	build_mobile_controls(ui)
 
-	var top_shade := ColorRect.new()
-	top_shade.color = Color(0.02, 0.04, 0.09, 0.72)
-	top_shade.set_anchors_preset(Control.PRESET_TOP_WIDE)
-	top_shade.size.y = 128
-	top_shade.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	root.add_child(top_shade)
-
-	var eyebrow := ui_label("AFTER HOURS TABLE TENNIS", 15, CYAN)
-	eyebrow.position = Vector2(24, 17)
-	top_shade.add_child(eyebrow)
-	rally_label = ui_label("ラリー  0 / 10", 32, CREAM)
-	rally_label.position = Vector2(24, 43)
-	top_shade.add_child(rally_label)
-	progress_bar = ProgressBar.new()
-	progress_bar.position = Vector2(24, 92)
-	progress_bar.size = Vector2(360, 12)
-	progress_bar.max_value = TARGET_RALLIES
-	progress_bar.show_percentage = false
-	var bar_bg := StyleBoxFlat.new()
-	bar_bg.bg_color = Color(1, 1, 1, 0.16)
-	bar_bg.set_corner_radius_all(6)
-	progress_bar.add_theme_stylebox_override("background", bar_bg)
-	var bar_fill := StyleBoxFlat.new()
-	bar_fill.bg_color = PINK
-	bar_fill.set_corner_radius_all(6)
-	progress_bar.add_theme_stylebox_override("fill", bar_fill)
-	top_shade.add_child(progress_bar)
-
-	status_label = ui_label("", 22, Color.WHITE)
-	status_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	status_label.set_anchors_preset(Control.PRESET_CENTER)
-	status_label.position = Vector2(-300, -205)
-	status_label.size = Vector2(600, 50)
-	root.add_child(status_label)
-
-	instruction_label = ui_label("画面をタップしてサーブ", 24, CREAM)
-	instruction_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	instruction_label.set_anchors_preset(Control.PRESET_CENTER_BOTTOM)
-	instruction_label.position = Vector2(-320, -84)
-	instruction_label.size = Vector2(640, 50)
-	root.add_child(instruction_label)
-
-	var tap_ring := Panel.new()
-	tap_ring.set_anchors_preset(Control.PRESET_CENTER_BOTTOM)
-	tap_ring.position = Vector2(-34, -145)
-	tap_ring.size = Vector2(68, 68)
-	tap_ring.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	var ring_style := StyleBoxFlat.new()
-	ring_style.bg_color = Color(1, 1, 1, 0.08)
-	ring_style.border_color = Color(1, 1, 1, 0.65)
-	ring_style.set_border_width_all(2)
-	ring_style.set_corner_radius_all(34)
-	tap_ring.add_theme_stylebox_override("panel", ring_style)
-	root.add_child(tap_ring)
-	var tap_text := ui_label("TAP", 15, Color.WHITE)
-	tap_text.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	tap_text.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-	tap_text.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	tap_ring.add_child(tap_text)
-
-	start_layer = make_modal(root, "接待卓球", "夜のアフターは、つまんない接待卓球ぐらいにしとけ。\n\n飛んできたボールをタップで返そう。\n10本ラリーが続けばクリア！", "卓球をはじめる")
-	start_layer.get_node("Card/Content/Button").pressed.connect(start_game)
-	result_layer = make_modal(root, "", "", "もう一度")
-	result_layer.visible = false
-	result_title = result_layer.get_node("Card/Content/Title")
-	result_body = result_layer.get_node("Card/Content/Body")
-	result_layer.get_node("Card/Content/Button").pressed.connect(reset_game)
-
-
-func make_modal(parent: Control, title_text: String, body_text: String, button_text: String) -> Control:
-	var layer := Control.new()
-	layer.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	layer.mouse_filter = Control.MOUSE_FILTER_STOP
-	parent.add_child(layer)
-	var dim := ColorRect.new()
-	dim.color = Color(0.02, 0.035, 0.08, 0.88)
-	dim.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	layer.add_child(dim)
-	var card := PanelContainer.new()
-	card.name = "Card"
-	card.set_anchors_preset(Control.PRESET_CENTER)
-	card.position = Vector2(-270, -235)
-	card.size = Vector2(540, 470)
-	var card_style := StyleBoxFlat.new()
-	card_style.bg_color = Color("#171E31")
-	card_style.border_color = Color(CYAN, 0.7)
-	card_style.set_border_width_all(2)
-	card_style.set_corner_radius_all(28)
-	card_style.set_content_margin_all(32)
-	card.add_theme_stylebox_override("panel", card_style)
-	layer.add_child(card)
-	var content := VBoxContainer.new()
-	content.name = "Content"
-	content.alignment = BoxContainer.ALIGNMENT_CENTER
-	content.add_theme_constant_override("separation", 22)
-	card.add_child(content)
-	var kicker := ui_label("NIGHT SPORTS CLUB", 14, CYAN)
-	kicker.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	content.add_child(kicker)
-	var title := ui_label(title_text, 44, CREAM)
-	title.name = "Title"
-	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	content.add_child(title)
-	var line := HSeparator.new()
-	line.modulate = Color(CYAN, 0.5)
-	content.add_child(line)
-	var body := ui_label(body_text, 21, Color("#E5E7EB"))
-	body.name = "Body"
-	body.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	body.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	body.custom_minimum_size = Vector2(430, 150)
-	content.add_child(body)
+func mobile_button(text_: String, position_: Vector2, size_: Vector2) -> Button:
 	var button := Button.new()
-	button.name = "Button"
-	button.text = button_text
-	style_button(button)
-	button.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
-	content.add_child(button)
-	return layer
+	button.text = text_
+	button.position = position_
+	button.size = size_
+	button.add_theme_font_size_override("font_size", 28)
+	button.modulate = Color(1, 1, 1, 0.72)
+	button.focus_mode = Control.FOCUS_NONE
+	return button
 
+func build_mobile_controls(ui: Control) -> void:
+	mobile_controls = Control.new()
+	mobile_controls.name = "MobileControls"
+	mobile_controls.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	mobile_controls.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	ui.add_child(mobile_controls)
+	# Left-side directional pad. Anchoring keeps it in place on phones and tablets.
+	var pad := Control.new()
+	pad.set_anchors_preset(Control.PRESET_BOTTOM_LEFT)
+	pad.position = Vector2(22, -230)
+	pad.size = Vector2(210, 210)
+	pad.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	mobile_controls.add_child(pad)
+	var move_title := ui_label("移動", 16, Color(1, 1, 1, 0.8))
+	move_title.position = Vector2(85, -25)
+	pad.add_child(move_title)
+	var specs := [
+		["▲", Vector2(70, 0), "up"],
+		["◀", Vector2(0, 70), "left"],
+		["▶", Vector2(140, 70), "right"],
+		["▼", Vector2(70, 140), "down"]
+	]
+	for spec in specs:
+		var button := mobile_button(spec[0], spec[1], Vector2(68, 68))
+		button.button_down.connect(set_touch_direction.bind(spec[2], true))
+		button.button_up.connect(set_touch_direction.bind(spec[2], false))
+		pad.add_child(button)
+	# Right-side view pad. These buttons complement swipe/drag camera control.
+	var view_pad := Control.new()
+	view_pad.set_anchors_preset(Control.PRESET_BOTTOM_RIGHT)
+	view_pad.position = Vector2(-232, -230)
+	view_pad.size = Vector2(210, 210)
+	view_pad.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	mobile_controls.add_child(view_pad)
+	var view_title := ui_label("視点", 16, Color(1, 1, 1, 0.8))
+	view_title.position = Vector2(85, -25)
+	view_pad.add_child(view_title)
+	for spec in specs:
+		var view_button := mobile_button(spec[0], spec[1], Vector2(68, 68))
+		view_button.button_down.connect(set_touch_look.bind(spec[2], true))
+		view_button.button_up.connect(set_touch_look.bind(spec[2], false))
+		view_pad.add_child(view_button)
+	var action := mobile_button("調べる", Vector2.ZERO, Vector2(150, 70))
+	action.set_anchors_preset(Control.PRESET_CENTER_BOTTOM)
+	action.position = Vector2(-75, -92)
+	action.add_theme_font_size_override("font_size", 22)
+	action.button_down.connect(touch_interact)
+	mobile_controls.add_child(action)
+	# Keep the controls visible on desktop too, so the mobile layout can be tested
+	# with a mouse before exporting to a phone.
+	mobile_controls.visible = true
 
-func update_safe_layout() -> void:
-	var viewport_size := get_viewport().get_visible_rect().size
-	var scale_factor: float = clamp(min(viewport_size.x / 720.0, viewport_size.y / 900.0), 0.72, 1.15)
-	for layer in [start_layer, result_layer]:
-		if layer:
-			var card: Control = layer.get_node("Card")
-			card.scale = Vector2.ONE * scale_factor
-			card.pivot_offset = card.size * 0.5
+func set_touch_direction(direction: String, active: bool) -> void:
+	touch_directions[direction] = active
 
+func set_touch_look(direction: String, active: bool) -> void:
+	touch_look[direction] = active
 
-func _input(event: InputEvent) -> void:
-	if event is InputEventScreenTouch and event.pressed:
-		handle_tap()
-	elif event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_LEFT:
-		handle_tap()
+func touch_interact() -> void:
+	if not overlay.visible and not ending.visible:
+		interact()
 
+func refresh_inventory() -> void:
+	for c in inventory.get_children(): c.queue_free()
+	var clues := [["赤 %s" % ("8" if red_found else "?"), RED, red_found], ["青 %s" % ("3" if blue_found else "?"), BLUE, blue_found], ["黄 %s" % ("9" if yellow_found else "?"), YELLOW, yellow_found], ["緑 %s" % ("4" if green_found else "?"), GREEN, green_found]]
+	for clue in clues:
+		var panel := PanelContainer.new()
+		var sb := StyleBoxFlat.new()
+		sb.bg_color = Color(clue[1], 0.26 if clue[2] else 0.12)
+		sb.border_color = clue[1]
+		sb.set_border_width_all(2)
+		sb.set_corner_radius_all(5)
+		sb.content_margin_left = 10
+		sb.content_margin_right = 10
+		sb.content_margin_top = 5
+		sb.content_margin_bottom = 5
+		panel.add_theme_stylebox_override("panel", sb)
+		panel.add_child(ui_label(clue[0], 18, clue[1]))
+		inventory.add_child(panel)
+	if cup_taken and not cup_placed:
+		inventory.add_child(ui_label("　所持：水入りコップ", 17, Color("#aeeaff")))
+	if sheet_taken and not green_found:
+		inventory.add_child(ui_label("　所持：緑の透明シート", 17, Color("#9dffb5")))
 
-func start_game() -> void:
-	start_layer.visible = false
-	game_started = true
-	waiting_to_serve = true
-	instruction_label.text = "画面をタップしてサーブ"
-	status_label.text = "10本続けよう"
+func build_lock_panel() -> void:
+	lock_panel = PanelContainer.new()
+	lock_panel.set_anchors_preset(Control.PRESET_CENTER)
+	lock_panel.position = Vector2(-285, -235)
+	lock_panel.size = Vector2(570, 470)
+	var style := StyleBoxFlat.new()
+	style.bg_color = Color("#20242c")
+	style.border_color = Color("#727985")
+	style.set_border_width_all(3)
+	style.set_corner_radius_all(14)
+	style.set_content_margin_all(28)
+	lock_panel.add_theme_stylebox_override("panel", style)
+	overlay.add_child(lock_panel)
+	var v := VBoxContainer.new()
+	v.add_theme_constant_override("separation", 18)
+	lock_panel.add_child(v)
+	var title := ui_label("4色の南京錠", 30, Color("#fff2cc"))
+	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	v.add_child(title)
+	var hint := ui_label("赤・青・黄・緑の数字を合わせる", 17, Color("#bac1cc"))
+	hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	v.add_child(hint)
+	var row := HBoxContainer.new()
+	row.alignment = BoxContainer.ALIGNMENT_CENTER
+	row.add_theme_constant_override("separation", 14)
+	v.add_child(row)
+	for i in 4:
+		var col := VBoxContainer.new()
+		var up := Button.new()
+		up.text = "▲"
+		up.custom_minimum_size = Vector2(85, 42)
+		up.pressed.connect(change_digit.bind(i, 1))
+		col.add_child(up)
+		var d := ui_label("0", 52, [RED, BLUE, YELLOW, GREEN][i])
+		d.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		d.custom_minimum_size = Vector2(85, 70)
+		digit_labels.append(d)
+		col.add_child(d)
+		var down := Button.new()
+		down.text = "▼"
+		down.custom_minimum_size = Vector2(85, 42)
+		down.pressed.connect(change_digit.bind(i, -1))
+		col.add_child(down)
+		row.add_child(col)
+	var open_btn := Button.new()
+	open_btn.text = "南京錠を開ける"
+	open_btn.custom_minimum_size.y = 52
+	open_btn.pressed.connect(try_unlock)
+	v.add_child(open_btn)
+	var close_btn := Button.new()
+	close_btn.text = "戻る"
+	close_btn.pressed.connect(close_overlay)
+	v.add_child(close_btn)
 
+func build_ending(ui: Control) -> void:
+	ending = ColorRect.new()
+	ending.color = Color("#101820")
+	ending.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	ending.visible = false
+	ending.mouse_filter = Control.MOUSE_FILTER_STOP
+	ui.add_child(ending)
+	var v := VBoxContainer.new()
+	v.set_anchors_preset(Control.PRESET_CENTER)
+	v.position = Vector2(-360, -180)
+	v.size = Vector2(720, 360)
+	v.alignment = BoxContainer.ALIGNMENT_CENTER
+	v.add_theme_constant_override("separation", 22)
+	ending.add_child(v)
+	var title := ui_label("脱 出 成 功！", 58, Color("#ffe08a"))
+	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	v.add_child(title)
+	var body := ui_label("南京錠が開いた。\n扉の向こうから、まぶしい光が差し込んでいる。", 24, Color.WHITE)
+	body.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	v.add_child(body)
+	var code := ui_label("RED 8　BLUE 3　YELLOW 9　GREEN 4", 19, Color("#cbd5df"))
+	code.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	v.add_child(code)
+	var again := Button.new()
+	again.text = "もう一度遊ぶ"
+	again.custom_minimum_size = Vector2(250, 52)
+	again.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+	again.pressed.connect(func(): get_tree().reload_current_scene())
+	v.add_child(again)
 
-func reset_game() -> void:
-	result_layer.visible = false
-	game_finished = false
-	game_started = true
-	waiting_to_serve = true
-	rallies = 0
-	flight = 0.0
-	progress_bar.value = 0
-	rally_label.text = "ラリー  0 / 10"
-	status_label.text = "10本続けよう"
-	instruction_label.text = "画面をタップしてサーブ"
-	ball.visible = true
-	ball.position = Vector3(0.75, 1.45, 2.72)
+func _unhandled_input(event: InputEvent) -> void:
+	if event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_LEFT and not overlay.visible and not ending.visible:
+		interact()
+	if event is InputEventScreenTouch and not overlay.visible and not ending.visible:
+		if event.pressed and event.position.x > get_viewport().get_visible_rect().size.x * 0.42:
+			look_touch_id = event.index
+		elif not event.pressed and event.index == look_touch_id:
+			look_touch_id = -1
+	if event is InputEventScreenDrag and event.index == look_touch_id and not overlay.visible and not ending.visible:
+		player.rotate_y(-event.relative.x * 0.005)
+		camera.rotation.x = clamp(camera.rotation.x - event.relative.y * 0.005, -1.25, 1.25)
 
-
-func handle_tap() -> void:
-	if not game_started or game_finished:
+func _physics_process(delta: float) -> void:
+	if message_timer > 0:
+		message_timer -= delta
+		if message_timer <= 0: message.text = ""
+	if overlay.visible or ending.visible:
+		player.velocity = Vector3.ZERO
 		return
-	if waiting_to_serve:
-		waiting_to_serve = false
-		ball_from_player = true
-		flight = 0.0
-		bounce_announced = false
-		paddle_anim = 1.0
-		status_label.text = "サーブ！"
-		instruction_label.text = "ボールが手前に来たらタップ"
-		return
-	if not ball_from_player and can_hit:
-		rallies += 1
-		progress_bar.value = rallies
-		rally_label.text = "ラリー  %d / %d" % [rallies, TARGET_RALLIES]
-		paddle_anim = 1.0
-		if rallies >= TARGET_RALLIES:
-			complete_game()
-		else:
-			ball_from_player = true
-			flight = 0.0
-			bounce_announced = false
-			can_hit = false
-			status_label.text = ["ナイス！", "いい返球！", "その調子！"][rallies % 3]
-	elif not ball_from_player:
-		status_label.text = "まだ早い！"
+	var look_x := (1.0 if touch_look["right"] else 0.0) - (1.0 if touch_look["left"] else 0.0)
+	var look_y := (1.0 if touch_look["down"] else 0.0) - (1.0 if touch_look["up"] else 0.0)
+	if look_x != 0.0:
+		player.rotate_y(-look_x * 1.65 * delta)
+	if look_y != 0.0:
+		camera.rotation.x = clamp(camera.rotation.x - look_y * 1.35 * delta, -1.25, 1.25)
+	var touch_input := Vector2(
+		(1.0 if touch_directions["right"] else 0.0) - (1.0 if touch_directions["left"] else 0.0),
+		(1.0 if touch_directions["down"] else 0.0) - (1.0 if touch_directions["up"] else 0.0)
+	).normalized()
+	var input := touch_input
+	var direction := (player.transform.basis * Vector3(input.x, 0, input.y)).normalized()
+	player.velocity.x = direction.x * 3.2
+	player.velocity.z = direction.z * 3.2
+	if not player.is_on_floor(): player.velocity.y -= 16.0 * delta
+	else: player.velocity.y = 0
+	player.move_and_slide()
+	if direction.length() > 0.1:
+		head_bob += delta * 9.0
+		camera.position.y = 1.55 + sin(head_bob) * 0.025
+	update_prompt()
 
+func ray_target() -> Object:
+	var from := camera.global_position
+	var to := from + -camera.global_transform.basis.z * 3.0
+	var query := PhysicsRayQueryParameters3D.create(from, to)
+	query.exclude = [player]
+	var hit := get_world_3d().direct_space_state.intersect_ray(query)
+	return hit.get("collider") if not hit.is_empty() else null
 
-func _process(delta: float) -> void:
-	if paddle_anim > 0.0:
-		paddle_anim = maxf(0.0, paddle_anim - delta * 4.8)
-		player_paddle.rotation_degrees.z = -55.0 * sin(paddle_anim * PI)
+func update_prompt() -> void:
+	var target := ray_target()
+	if target and target.has_meta("action"):
+		var names := {"clock":"赤い時計を調べる", "cup":"水入りコップを取る", "wallpaper":"壁紙を調べる", "yellow_mark":"黄色い印を調べる", "sheet":"扉の下を調べる", "memo":"メモを読む", "lock":"南京錠を操作する", "door":"扉を調べる"}
+		prompt.text = "[ E ]  " + names.get(target.get_meta("action"), "調べる")
+	else: prompt.text = ""
+
+func interact() -> void:
+	var target := ray_target()
+	if not target or not target.has_meta("action"): return
+	match str(target.get_meta("action")):
+		"clock":
+			if not red_found:
+				red_found = true
+				refresh_inventory()
+			show_message("赤い縁の時計は8時で止まっている。　赤 ＝ 8", 4)
+		"cup":
+			if not cup_taken:
+				cup_taken = true
+				target.call_deferred("queue_free")
+				show_message("水の入ったコップを手に入れた。どこかに使えそうだ。", 3.5)
+				refresh_inventory()
+		"wallpaper":
+			if not cup_taken: show_message("少し変色した壁紙だ。水のような跡がある。", 3)
+			elif not blue_found:
+				blue_found = true
+				var n := label_3d("3", Vector3(4.7, 1.82, -1.6), BLUE, 130)
+				n.rotation_degrees = Vector3(0, -90, 0)
+				show_message("水をかけると数字が浮かび上がった！　青 ＝ 3", 4)
+				refresh_inventory()
+			else: show_message("水で浮かんだ青い数字は「3」だ。", 2.5)
+		"yellow_mark":
+			if not cup_taken: show_message("黄色い丸印。何かをここに置くようだ。", 3)
+			elif not cup_placed:
+				cup_placed = true
+				cylinder("PlacedCup", Vector3(2.4, 1.43, 0.35), 0.18, 0.48, Color("#8ccae0"))
+				show_message("コップを印の上に置いた。光に当てながら、もう一度調べよう。", 4)
+				refresh_inventory()
+			elif not yellow_found:
+				yellow_found = true
+				var n := label_3d("9", Vector3(2.4, 1.19, -0.35), YELLOW, 120)
+				n.rotation_degrees = Vector3(-90, 0, 0)
+				show_message("コップを回す。6に見えた影は、正しい角度では9だ！　黄 ＝ 9", 4.5)
+				refresh_inventory()
+			else: show_message("正しい角度から見た影は「9」だ。", 2.5)
+		"sheet":
+			if not sheet_taken:
+				sheet_taken = true
+				target.call_deferred("queue_free")
+				show_message("扉の下から、緑色の透明シートを引き抜いた。", 3.5)
+				refresh_inventory()
+		"memo":
+			if not sheet_taken: show_message("『7月 ■ 日。海開きの日だ。』緑の四角だけ読めない。", 4)
+			elif not green_found:
+				green_found = true
+				show_message("緑のシートを重ねると隠された数字が現れた！　緑 ＝ 4", 4)
+				refresh_inventory()
+			else: show_message("『7月4日。海開きの日だ。』　緑 ＝ 4", 3)
+		"lock": open_lock()
+		"door":
+			if lock_open: finish_game()
+			else: show_message("扉には4桁の南京錠。色の順は、赤・青・黄・緑。", 3.5)
+
+func show_message(text_: String, duration := 3.0) -> void:
+	message.text = text_
+	message_timer = duration
+
+func open_lock() -> void:
+	overlay.visible = true
+	if mobile_controls: mobile_controls.visible = false
+	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+
+func close_overlay() -> void:
+	overlay.visible = false
+	if mobile_controls: mobile_controls.visible = true
+	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+
+func change_digit(index: int, amount: int) -> void:
+	digits[index] = posmod(digits[index] + amount, 10)
+	digit_labels[index].text = str(digits[index])
+
+func try_unlock() -> void:
+	if digits == [8, 3, 9, 4]:
+		lock_open = true
+		close_overlay()
+		show_message("カチッ！ 南京錠が開いた。扉を調べよう。", 4)
+		objective.text = "目的：開いた扉から脱出する"
 	else:
-		player_paddle.rotation_degrees.z = 0
-	if opponent_anim > 0.0:
-		opponent_anim = maxf(0.0, opponent_anim - delta * 4.8)
-		opponent_paddle.rotation_degrees.z = 50.0 * sin(opponent_anim * PI)
-	else:
-		opponent_paddle.rotation_degrees.z = 0
-	if not game_started or game_finished or waiting_to_serve:
-		return
+		var hint := "まだ開かない。部屋の4つの謎を確認しよう。"
+		if blue_found and yellow_found and green_found: hint = "番号が違うようだ。色の順を確かめよう。"
+		show_message(hint, 3)
 
-	flight += delta / flight_duration
-	var start: Vector3
-	var bounce: Vector3
-	var finish: Vector3
-	if ball_from_player:
-		start = Vector3(0.82, 1.42, 2.75)
-		bounce = Vector3(-0.42, 1.22, -2.25)
-		finish = Vector3(-0.72, 1.55, -3.85)
-	else:
-		start = Vector3(-0.72, 1.55, -3.85)
-		bounce = Vector3(0.38, 1.22, 1.65)
-		finish = Vector3(0.82, 1.42, 2.75)
-	var t := clampf(flight, 0.0, 1.0)
-	# A legal return lands once on the receiver's side before reaching the paddle.
-	const BOUNCE_TIME := 0.72
-	if t < BOUNCE_TIME:
-		var approach_t := t / BOUNCE_TIME
-		ball.position = start.lerp(bounce, approach_t)
-		ball.position.y += sin(approach_t * PI) * 1.35
-	else:
-		var rebound_t := (t - BOUNCE_TIME) / (1.0 - BOUNCE_TIME)
-		ball.position = bounce.lerp(finish, rebound_t)
-		ball.position.y += sin(rebound_t * PI) * 0.48
-		if not bounce_announced:
-			bounce_announced = true
-			status_label.text = "ワンバウンド！"
-	ball.rotation.x += delta * 12.0
-	ball.rotation.z += delta * 8.0
-
-	if not ball_from_player:
-		can_hit = t >= BOUNCE_TIME
-		if can_hit:
-			instruction_label.text = "いま！ タップ！"
-			status_label.text = "●"
-	if flight >= 1.0:
-		if ball_from_player:
-			ball_from_player = false
-			flight = 0.0
-			bounce_announced = false
-			opponent_anim = 1.0
-			status_label.text = "相手が返した！"
-		else:
-			fail_game()
-
-
-func complete_game() -> void:
-	game_finished = true
-	can_hit = false
-	ball.visible = false
-	status_label.text = ""
-	instruction_label.text = ""
-	result_title.text = "10本ラリー成立！"
-	result_body.text = "接待卓球、これにて終了。\n\n夜のアフターは、つまんない卓球ぐらいが\nちょうどいい。ちゃんと帰ろう。"
-	result_layer.get_node("Card/Content/Button").text = "もう一度"
-	result_layer.visible = true
-
-
-func fail_game() -> void:
-	game_finished = true
-	can_hit = false
-	ball.visible = false
-	status_label.text = ""
-	instruction_label.text = ""
-	result_title.text = "%d本で終了" % rallies
-	result_body.text = "ボールが手前まで来てからタップしよう。\n\nあと少し。10本ラリーを目指して再挑戦！"
-	result_layer.get_node("Card/Content/Button").text = "再挑戦する"
-	result_layer.visible = true
+func finish_game() -> void:
+	ending.visible = true
+	if mobile_controls: mobile_controls.visible = false
+	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
