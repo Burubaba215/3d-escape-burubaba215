@@ -3,3 +3,4 @@ git-installer.exe
 .template-install/
 godot-export-templates.zip
 *.import
+.tools/
